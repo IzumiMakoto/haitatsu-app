@@ -4404,26 +4404,28 @@ function zgEvalTPS(t,X,Y){ const x=X*ZG_TS,y=Y*ZG_TS; let e=t.a[0][0]+t.a[1][0]*
 function zgBuildWarp(){
   ZG.warp={}; const G={A:[],B:[]}, cal=zgCalib();
   for(const k in cal){ const m=zgInfo(k); if(!m) continue;
-    (cal[k]||[]).forEach(c=>{ const [X,Y]=zgImg2Mos(m,c.x,c.y); G[m.g].push({x:X,y:Y,E:(c.lon-ZG_LON0)*ZG_MLON,N:(c.lat-ZG_LAT0)*ZG_MLAT,fix:!!c.fix}); }); }
+    (cal[k]||[]).forEach(c=>{ const [X,Y]=zgImg2Mos(m,c.x,c.y); G[m.g].push({x:X,y:Y,E:(c.lon-ZG_LON0)*ZG_MLON,N:(c.lat-ZG_LAT0)*ZG_MLAT,fix:!!c.fix,r:c.r}); }); }
   for(const g in G){ const pts=G[g].filter(p=>!p.fix), fixes=G[g].filter(p=>p.fix); if(pts.length<3) continue; const aff=zgAffine(pts); if(!aff) continue;
     const res=pts.map(p=>{ const [E,N]=zgApply(aff,p.x,p.y); return [p.E-E,p.N-N]; });
     const w=ZG.warp[g]={aff, tps: pts.length>=4?zgTPS(pts,res):null};
     // 「ずれ直し」の点（ゼンリンGPSで直したもの）：その点から200m以内だけを動かす
-    if(fixes.length){ const R=ZG_FIX_RADIUS_M/Math.sqrt(Math.abs(aff[0]*aff[4]-aff[1]*aff[3]));
+    if(fixes.length){ const mpp=Math.sqrt(Math.abs(aff[0]*aff[4]-aff[1]*aff[3])), Rs=fixes.map(f=>(f.r||ZG_FIX_RADIUS_M)/mpp);
       const base=fixes.map(f=>{ let [E,N]=zgApply(aff,f.x,f.y); if(w.tps){ const [a,b]=zgEvalTPS(w.tps,f.x,f.y); E+=a; N+=b; } return [f.E-E,f.N-N]; });
-      const c=zgSolve(fixes.map(a=>fixes.map(b=>zgWend(Math.hypot(a.x-b.x,a.y-b.y)/R))),base);
-      if(c) w.fix={P:fixes.map(f=>[f.x,f.y]),c,R}; } }
+      const c=zgSolve(fixes.map((a,i)=>fixes.map((b,j)=>zgWend(Math.hypot(a.x-b.x,a.y-b.y)/Rs[j])+(i===j?1e-6:0))),base);
+      if(c) w.fix={P:fixes.map(f=>[f.x,f.y]),c,R:Rs}; } }
 }
 const ZG_FIX_RADIUS_M = 200;
 function zgWend(q){ return q>=1?0:Math.pow(1-q,4)*(4*q+1); }
 function zgLL(im,x,y){ const m=im.mos, w=ZG.warp[m.g]; const [X,Y]=zgImg2Mos(m,x,y); let [E,N]=zgApply(w.aff,X,Y);
   if(w.tps){ const [a,b]=zgEvalTPS(w.tps,X,Y); E+=a; N+=b; }
-  if(w.fix){ const f=w.fix; for(let i=0;i<f.P.length;i++){ const q=Math.hypot(X-f.P[i][0],Y-f.P[i][1])/f.R; if(q<1){ const v=zgWend(q); E+=v*f.c[i][0]; N+=v*f.c[i][1]; } } }
+  if(w.fix){ const f=w.fix; for(let i=0;i<f.P.length;i++){ const q=Math.hypot(X-f.P[i][0],Y-f.P[i][1])/f.R[i]; if(q<1){ const v=zgWend(q); E+=v*f.c[i][0]; N+=v*f.c[i][1]; } } }
   return [ZG_LAT0+N/ZG_MLAT, ZG_LON0+E/ZG_MLON]; }
 // 今見ている場所で、ゼンリンGPSの「ずれ直し」を開く（終わったら「配達アプリに戻る」で戻ってくる）
 function openZenrinFix(){
   const m=state.editMap||state.miniMap; if(!m) return;
   const c=m.getCenter(), z=Math.round(m.getZoom());
+  try{ localStorage.setItem('zg_backURL', JSON.stringify(location.pathname+location.search)); }catch(e){}
+  try{ localStorage.setItem('zg_return', JSON.stringify({screen:'edit', lat:c.lat, lon:c.lng, z:m.getZoom(), t:Date.now()})); }catch(e){}
   location.href='/delivery-test/zenrin.html?fix=1&lat='+c.lat.toFixed(7)+'&lon='+c.lng.toFixed(7)+'&z='+z+'&back='+encodeURIComponent(location.pathname+location.search);
 }
 function zgLoadImages(){
@@ -4436,6 +4438,7 @@ function zgLoadImages(){
       rq.onsuccess=()=>{ const db=rq.result; try{
         const g=db.transaction('images','readonly').objectStore('images').getAll();
         g.onsuccess=()=>{ (g.result||[]).forEach(im=>{ im.url=URL.createObjectURL(im.blob); ZG.images[im.key]=im; });
+          try{ ZG.calibStr=localStorage.getItem('zg_calib')||''; }catch(e){}
           zgBuildWarp(); Object.values(ZG.images).forEach(im=>{ const m=zgInfo(im.key); im.mos=(m&&ZG.warp[m.g])?m:null; });
           ZG.loaded=true; res(); };
         g.onerror=()=>{ ZG.loaded=true; res(); };
@@ -4495,6 +4498,23 @@ function zenrinAttach(map){
   ZG.layers = ZG.layers.filter(m=>m && m._container && document.body.contains(m._container));
   if(ZG.loaded) apply(); else zgLoadImages().then(apply);
 }
+function zgRefreshIfChanged(){
+  if(!ZG.loaded) return; let cur=''; try{ cur=localStorage.getItem('zg_calib')||''; }catch(e){}
+  if(cur===ZG.calibStr) return; ZG.calibStr=cur;
+  zgBuildWarp(); Object.values(ZG.images).forEach(im=>{ const m=zgInfo(im.key); im.mos=(m&&ZG.warp[m.g])?m:null; });
+  ZG.layers=ZG.layers.filter(m=>m && m._container && document.body.contains(m._container));
+  ZG.layers.forEach(m=>{ if(m._zgLayer) m._zgLayer.redraw(); });
+}
+window.addEventListener('pageshow',zgRefreshIfChanged);
+// ずれ直しから戻ってきたら、元の編集画面・同じ場所を開き直す
+window.addEventListener('load',()=>setTimeout(()=>{
+  let r=null; try{ r=JSON.parse(localStorage.getItem('zg_return')||'null'); }catch(e){}
+  if(!r || Date.now()-r.t>30*60000) return;
+  try{ localStorage.removeItem('zg_return'); }catch(e){}
+  try{ if(r.screen==='edit' && typeof goEditMap==='function'){ goEditMap(); setTimeout(()=>{ if(state.editMap) state.editMap.setView([r.lat,r.lon],r.z); },500); } }catch(e){}
+},900));
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) zgRefreshIfChanged(); });
+window.addEventListener('storage',e=>{ if(e.key==='zg_calib') zgRefreshIfChanged(); });
 function zenrinToast(text){
   let t=document.getElementById('zenrinToast');
   if(!t){ t=document.createElement('div'); t.id='zenrinToast';
