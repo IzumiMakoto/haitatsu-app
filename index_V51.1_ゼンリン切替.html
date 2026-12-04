@@ -546,6 +546,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   .trail-confirm-no{background:rgba(255,255,255,0.06);border:1px solid var(--line);color:var(--text);}
 
   .zenrin-edit-btn{position:absolute;top:10px;left:10px;z-index:400;padding:8px 12px;border-radius:20px;background:var(--card-hi);border:1px solid var(--line);color:var(--text);font-size:13px;font-weight:bold;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.4);}
+  .zenrin-fix-btn{position:absolute;top:52px;left:10px;z-index:400;padding:6px 10px;border-radius:16px;background:var(--card-hi);border:1px solid var(--line);color:var(--text);font-size:12px;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,0.4);}
   .zenrin-edit-btn.zenrin-on{background:var(--amber);border-color:var(--amber);color:#221a08;}
   .zenrin-edit-btn .zg-l-zen{display:none;} .zenrin-edit-btn.zenrin-on .zg-l-zen{display:inline;} .zenrin-edit-btn.zenrin-on .zg-l-gsi{display:none;}
   .recenter-btn{
@@ -4403,13 +4404,28 @@ function zgEvalTPS(t,X,Y){ const x=X*ZG_TS,y=Y*ZG_TS; let e=t.a[0][0]+t.a[1][0]*
 function zgBuildWarp(){
   ZG.warp={}; const G={A:[],B:[]}, cal=zgCalib();
   for(const k in cal){ const m=zgInfo(k); if(!m) continue;
-    (cal[k]||[]).forEach(c=>{ const [X,Y]=zgImg2Mos(m,c.x,c.y); G[m.g].push({x:X,y:Y,E:(c.lon-ZG_LON0)*ZG_MLON,N:(c.lat-ZG_LAT0)*ZG_MLAT}); }); }
-  for(const g in G){ const pts=G[g]; if(pts.length<3) continue; const aff=zgAffine(pts); if(!aff) continue;
+    (cal[k]||[]).forEach(c=>{ const [X,Y]=zgImg2Mos(m,c.x,c.y); G[m.g].push({x:X,y:Y,E:(c.lon-ZG_LON0)*ZG_MLON,N:(c.lat-ZG_LAT0)*ZG_MLAT,fix:!!c.fix}); }); }
+  for(const g in G){ const pts=G[g].filter(p=>!p.fix), fixes=G[g].filter(p=>p.fix); if(pts.length<3) continue; const aff=zgAffine(pts); if(!aff) continue;
     const res=pts.map(p=>{ const [E,N]=zgApply(aff,p.x,p.y); return [p.E-E,p.N-N]; });
-    ZG.warp[g]={aff, tps: pts.length>=4?zgTPS(pts,res):null}; }
+    const w=ZG.warp[g]={aff, tps: pts.length>=4?zgTPS(pts,res):null};
+    // 「ずれ直し」の点（ゼンリンGPSで直したもの）：その点から200m以内だけを動かす
+    if(fixes.length){ const R=ZG_FIX_RADIUS_M/Math.sqrt(Math.abs(aff[0]*aff[4]-aff[1]*aff[3]));
+      const base=fixes.map(f=>{ let [E,N]=zgApply(aff,f.x,f.y); if(w.tps){ const [a,b]=zgEvalTPS(w.tps,f.x,f.y); E+=a; N+=b; } return [f.E-E,f.N-N]; });
+      const c=zgSolve(fixes.map(a=>fixes.map(b=>zgWend(Math.hypot(a.x-b.x,a.y-b.y)/R))),base);
+      if(c) w.fix={P:fixes.map(f=>[f.x,f.y]),c,R}; } }
 }
+const ZG_FIX_RADIUS_M = 200;
+function zgWend(q){ return q>=1?0:Math.pow(1-q,4)*(4*q+1); }
 function zgLL(im,x,y){ const m=im.mos, w=ZG.warp[m.g]; const [X,Y]=zgImg2Mos(m,x,y); let [E,N]=zgApply(w.aff,X,Y);
-  if(w.tps){ const [a,b]=zgEvalTPS(w.tps,X,Y); E+=a; N+=b; } return [ZG_LAT0+N/ZG_MLAT, ZG_LON0+E/ZG_MLON]; }
+  if(w.tps){ const [a,b]=zgEvalTPS(w.tps,X,Y); E+=a; N+=b; }
+  if(w.fix){ const f=w.fix; for(let i=0;i<f.P.length;i++){ const q=Math.hypot(X-f.P[i][0],Y-f.P[i][1])/f.R; if(q<1){ const v=zgWend(q); E+=v*f.c[i][0]; N+=v*f.c[i][1]; } } }
+  return [ZG_LAT0+N/ZG_MLAT, ZG_LON0+E/ZG_MLON]; }
+// 今見ている場所で、ゼンリンGPSの「ずれ直し」を開く（終わったら「配達アプリに戻る」で戻ってくる）
+function openZenrinFix(){
+  const m=state.editMap||state.miniMap; if(!m) return;
+  const c=m.getCenter(), z=Math.round(m.getZoom());
+  location.href='/delivery-test/zenrin.html?fix=1&lat='+c.lat.toFixed(7)+'&lon='+c.lng.toFixed(7)+'&z='+z+'&back='+encodeURIComponent(location.pathname+location.search);
+}
 function zgLoadImages(){
   if(ZG.loading) return ZG.loading;
   ZG.loading = new Promise(res=>{
@@ -6132,6 +6148,7 @@ function renderEditMap(){
           <button class="zoom-btn zoom-out" onclick="editMapZoomOut()" title="縮小">－</button>
         </div>
         <button class="zenrin-toggle zenrin-edit-btn ${ZG.on?'zenrin-on':''}" onclick="toggleZenrin()" title="地図を 地理院 ⇔ ゼンリン に切り替え"><span class="zg-l-gsi">地図：地理院</span><span class="zg-l-zen">地図：ゼンリン</span></button>
+        <button class="zenrin-fix-btn" onclick="openZenrinFix()" title="ゼンリン地図のずれを、この場所で直す">📐 ずれ直し</button>
         <button class="recenter-btn" onclick="fitAllPoints()" title="全体表示">🔎</button>
         <a class="gsi-credit" href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">地図：国土地理院</a>
       </div>
