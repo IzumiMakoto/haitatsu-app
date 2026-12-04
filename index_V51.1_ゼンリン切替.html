@@ -4530,10 +4530,23 @@ window.addEventListener('load',()=>setTimeout(()=>{
   let r=null; try{ r=JSON.parse(localStorage.getItem('zg_return')||'null'); }catch(e){}
   if(!r || Date.now()-r.t>30*60000) return;
   try{ localStorage.removeItem('zg_return'); }catch(e){}
+  try{ if(r.screen==='settings' && typeof goSettings==='function'){ goSettings(); return; } }catch(e){}
   try{ if(r.screen==='edit' && typeof goEditMap==='function'){ goEditMap(); setTimeout(()=>{ if(state.editMap) state.editMap.setView([r.lat,r.lon],r.z); },500); } }catch(e){}
 },900));
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) zgRefreshIfChanged(); });
 window.addEventListener('storage',e=>{ if(e.key==='zg_calib'||e.key==='zg_master') zgRefreshIfChanged(); });
+// 設定画面：ゼンリン地図の取り込み状況と、取り込み画面（ゼンリンGPS）への近道
+function zgStatusText(){
+  if(!ZG.loaded){ zgLoadImages().then(()=>{ const el=document.getElementById('zgStatusNote'); if(el) el.textContent=zgStatusText(); }); return 'ゼンリン地図：確認中…'; }
+  const n=Object.keys(ZG.images).length;
+  return n ? `ゼンリン地図：この端末に ${n} 枚入っています（地図の「🗺」や「地図：地理院」ボタンで切り替え）`
+           : 'ゼンリン地図：まだこの端末に入っていません。上のボタンから、地図パック（.zip）を取り込んでください。';
+}
+function openZenrinImport(){
+  try{ localStorage.setItem('zg_backURL', JSON.stringify(location.pathname+location.search));
+       localStorage.setItem('zg_return', JSON.stringify({screen:'settings', t:Date.now()})); }catch(e){}
+  location.href='/delivery-test/zenrin.html?import=1&back='+encodeURIComponent(location.pathname+location.search);
+}
 function zenrinToast(text){
   let t=document.getElementById('zenrinToast');
   if(!t){ t=document.createElement('div'); t.id='zenrinToast';
@@ -9108,6 +9121,10 @@ function renderSettings(){
         <button class="btn btn-amber" style="flex:1;" onclick="document.getElementById('fileInputPointsCsv').click()">📥 CSVを読み込む</button>
         <input type="file" id="fileInputPointsCsv" accept=".csv">
       </div>
+      <div class="data-sync-row" style="margin-top:8px;">
+        <button class="btn btn-amber" style="flex:1;" onclick="openZenrinImport()">🗺 ゼンリン地図を取り込む</button>
+      </div>
+      <div class="data-sync-note" id="zgStatusNote">${zgStatusText()}</div>
       ${undoMeta() ? `<div class="data-sync-row" style="margin-top:8px;">
         <button class="btn" style="flex:1;border:1.5px solid var(--amber);color:var(--amber);background:transparent;" onclick="undoLastCsvImport()">↩ 直前の反映を元に戻す（${escapeHtml(undoLabel())}）</button>
       </div>` : ''}
